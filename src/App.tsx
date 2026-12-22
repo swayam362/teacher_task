@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Loader2 } from 'lucide-react';
 import { DashboardView } from './components/DashboardView';
 import { HistoryView } from './components/HistoryView';
 import { Layout, NavTab, ToastNotice } from './components/Layout';
@@ -624,20 +623,6 @@ export function App() {
   ).sort();
 
   const renderMainBody = () => {
-    if (persistence.status === 'loading') {
-      return (
-        <div className="flex min-h-[55vh] flex-col items-center justify-center gap-3 text-center">
-          <Loader2 className="h-9 w-9 animate-spin text-blue-600" />
-          <h2 className="font-display text-lg font-bold text-slate-900">
-            Connecting to ClassRescue Supabase Database...
-          </h2>
-          <p className="text-xs text-slate-500">
-            Loading live teachers, rooms, timetable entries, disruption history, and student alerts.
-          </p>
-        </div>
-      );
-    }
-
     return (
       <>
         {activeTab === 'dashboard' && (
