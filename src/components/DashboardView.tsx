@@ -11,6 +11,7 @@ import {
   Layers,
   MapPin,
   Play,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -36,6 +37,7 @@ interface DashboardViewProps {
   latestDisruption: DisruptionRecord | null;
   onAnalyzeRescue: (prompt: string) => Promise<void>;
   onRunOneClickDemo: () => Promise<void>;
+  onResetSchedule: () => Promise<void>;
   demoProgress: string | null;
   isProcessing: boolean;
   onNavigate: (tab: NavTab) => void;
@@ -48,6 +50,7 @@ export function DashboardView({
   latestDisruption,
   onAnalyzeRescue,
   onRunOneClickDemo,
+  onResetSchedule,
   demoProgress,
   isProcessing,
   onNavigate,
@@ -121,6 +124,17 @@ export function DashboardView({
             <Play className="h-3.5 w-3.5 fill-current" />
             {demoProgress ?? '1-Click 3-Disruption Demo'}
           </button>
+          {(repairedCount > 0 || unresolvableCount > 0 || disruptions.length > 0) && (
+            <button
+              type="button"
+              onClick={onResetSchedule}
+              disabled={isProcessing}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset Schedule
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onNavigate('timetable')}

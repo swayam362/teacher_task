@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Loader2, RefreshCw } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { DashboardView } from './components/DashboardView';
 import { HistoryView } from './components/HistoryView';
 import { Layout, NavTab, ToastNotice } from './components/Layout';
@@ -7,7 +7,11 @@ import { NotificationsView } from './components/NotificationsView';
 import { RescueAssistantView } from './components/RescueAssistantView';
 import { SettingsView } from './components/SettingsView';
 import { TimetableView } from './components/TimetableView';
-import { INITIAL_SETTINGS } from './data/initialData';
+import {
+  createInitialResources,
+  createInitialTimetable,
+  INITIAL_SETTINGS,
+} from './data/initialData';
 import { executeDisruptionRescue } from './engine/scheduler';
 import {
   createNotificationInSupabase,
@@ -42,8 +46,12 @@ const ONE_CLICK_DEMO_PROMPTS = [
 
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
-  const [timetable, setTimetable] = useState<TimetableEntry[]>([]);
-  const [resources, setResources] = useState<ResourceItem[]>([]);
+  const [timetable, setTimetable] = useState<TimetableEntry[]>(() =>
+    createInitialTimetable()
+  );
+  const [resources, setResources] = useState<ResourceItem[]>(() =>
+    createInitialResources()
+  );
   const [disruptions, setDisruptions] = useState<DisruptionRecord[]>([]);
   const [notifications, setNotifications] = useState<StudentNotification[]>([]);
   const [settings, setSettings] = useState<AppSettings>(() => ({
@@ -75,20 +83,39 @@ export function App() {
     }
     try {
       const loaded = await loadWorkspaceFromSupabase();
-      setTimetable(loaded.timetable);
-      setResources(loaded.resources);
-      setDisruptions(loaded.disruptions);
-      setNotifications(loaded.notifications);
-      setSettings(loaded.settings);
-      setPersistence(loaded.persistence);
-      setInspectedDisruptionId(
-        loaded.disruptions.length > 0 ? loaded.disruptions[0].id : null
-      );
-      if (silent && loaded.persistence.status === 'connected') {
-        showToast('success', 'Connected to Supabase PostgreSQL.');
+      if (loaded.persistence.status === 'connected') {
+        setTimetable(loaded.timetable);
+        setResources(loaded.resources);
+        setDisruptions(loaded.disruptions);
+        setNotifications(loaded.notifications);
+        setSettings(loaded.settings);
+        setPersistence(loaded.persistence);
+        setInspectedDisruptionId(
+          loaded.disruptions.length > 0 ? loaded.disruptions[0].id : null
+        );
+        if (silent) {
+          showToast('success', 'Connected to Supabase PostgreSQL.');
+        }
+        return;
+      }
+
+      if (!silent) {
+        // Fallback to clean in-session Demo Mode if Supabase is unconfigured/unreachable
+        setTimetable(createInitialTimetable());
+        setResources(createInitialResources());
+        setDisruptions([]);
+        setNotifications([]);
+        setSettings({ ...INITIAL_SETTINGS });
+        setPersistence(loaded.persistence);
+        setInspectedDisruptionId(null);
       }
     } catch (err) {
       if (!silent) {
+        setTimetable(createInitialTimetable());
+        setResources(createInitialResources());
+        setDisruptions([]);
+        setNotifications([]);
+        setSettings({ ...INITIAL_SETTINGS });
         setPersistence({
           status: 'error',
           errorTitle: 'Supabase Connection Error',
@@ -103,6 +130,17 @@ export function App() {
     void hydrateFromSupabase();
   }, []);
 
+  useEffect(() => {
+    if (persistence.status === 'connected' || persistence.status === 'loading') {
+      return;
+    }
+    const handleFocus = () => {
+      void hydrateFromSupabase({ silent: true });
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
+  }, [persistence.status]);
+
   const isSupabaseLive = persistence.status === 'connected';
 
   const activeDisruption =
@@ -111,10 +149,6 @@ export function App() {
     null;
 
   const handleAnalyzeRescue = async (prompt: string) => {
-    if (!isSupabaseLive) {
-      showToast('error', 'Supabase connection required before running rescue.');
-      return;
-    }
     setIsProcessing(true);
     try {
       const result = executeDisruptionRescue(
@@ -124,14 +158,17 @@ export function App() {
         settings
       );
 
-      const syncedAt = await saveRescueExecutionToSupabase({
-        disruption: result.record,
-        notification: result.notification,
-        nextTimetable: result.nextTimetable,
-        nextResources: result.nextResources,
-        modifiedEntryIds: result.modifiedEntryIds,
-        modifiedResourceIds: result.modifiedResourceIds,
-      });
+      if (isSupabaseLive) {
+        const syncedAt = await saveRescueExecutionToSupabase({
+          disruption: result.record,
+          notification: result.notification,
+          nextTimetable: result.nextTimetable,
+          nextResources: result.nextResources,
+          modifiedEntryIds: result.modifiedEntryIds,
+          modifiedResourceIds: result.modifiedResourceIds,
+        });
+        setPersistence({ status: 'connected', lastSyncedAt: syncedAt });
+      }
 
       setTimetable(result.nextTimetable);
       setResources(result.nextResources);
@@ -140,12 +177,16 @@ export function App() {
         setNotifications((prev) => [result.notification!, ...prev]);
       }
       setInspectedDisruptionId(result.record.id);
-      setPersistence({ status: 'connected', lastSyncedAt: syncedAt });
 
       if (result.record.outcome === 'unresolvable') {
         showToast('error', result.record.summary);
       } else {
-        showToast('success', `${result.record.summary} Saved to Supabase.`);
+        showToast(
+          'success',
+          isSupabaseLive
+            ? `${result.record.summary} Saved to Supabase.`
+            : `${result.record.summary} (Demo Mode — not persisted to Supabase).`
+        );
       }
     } catch (err) {
       showToast(
@@ -158,16 +199,27 @@ export function App() {
   };
 
   const handleRunOneClickDemo = async () => {
-    if (!isSupabaseLive || isProcessing) return;
+    if (isProcessing) return;
     setIsProcessing(true);
     try {
       setDemoProgress('Resetting sample schedule...');
-      const fresh = await resetWorkspaceInSupabase();
-      let currTimetable = fresh.timetable;
-      let currResources = fresh.resources;
+      let currTimetable: TimetableEntry[];
+      let currResources: ResourceItem[];
+      let currSettings: AppSettings;
+
+      if (isSupabaseLive) {
+        const fresh = await resetWorkspaceInSupabase();
+        currTimetable = fresh.timetable;
+        currResources = fresh.resources;
+        currSettings = fresh.settings;
+      } else {
+        currTimetable = createInitialTimetable();
+        currResources = createInitialResources();
+        currSettings = { ...INITIAL_SETTINGS };
+      }
+
       let currDisruptions: DisruptionRecord[] = [];
       let currNotifications: StudentNotification[] = [];
-      const currSettings = fresh.settings;
 
       for (let i = 0; i < ONE_CLICK_DEMO_PROMPTS.length; i++) {
         const prompt = ONE_CLICK_DEMO_PROMPTS[i];
@@ -180,14 +232,16 @@ export function App() {
           currSettings
         );
 
-        await saveRescueExecutionToSupabase({
-          disruption: result.record,
-          notification: result.notification,
-          nextTimetable: result.nextTimetable,
-          nextResources: result.nextResources,
-          modifiedEntryIds: result.modifiedEntryIds,
-          modifiedResourceIds: result.modifiedResourceIds,
-        });
+        if (isSupabaseLive) {
+          await saveRescueExecutionToSupabase({
+            disruption: result.record,
+            notification: result.notification,
+            nextTimetable: result.nextTimetable,
+            nextResources: result.nextResources,
+            modifiedEntryIds: result.modifiedEntryIds,
+            modifiedResourceIds: result.modifiedResourceIds,
+          });
+        }
 
         currTimetable = result.nextTimetable;
         currResources = result.nextResources;
@@ -203,13 +257,17 @@ export function App() {
       setNotifications(currNotifications);
       setSettings(currSettings);
       setInspectedDisruptionId(currDisruptions[0]?.id ?? null);
-      setPersistence({
-        status: 'connected',
-        lastSyncedAt: new Date().toISOString(),
-      });
+      if (isSupabaseLive) {
+        setPersistence({
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
       showToast(
         'success',
-        '1-Click Demo complete: 3 sequential disruptions rescued with 0 clashes and persisted in Supabase!'
+        isSupabaseLive
+          ? '1-Click Demo complete: 3 sequential disruptions rescued with 0 clashes and persisted in Supabase!'
+          : '1-Click Demo complete in Demo Mode (connect Supabase env vars to persist).'
       );
     } catch (err) {
       showToast(
@@ -224,13 +282,22 @@ export function App() {
 
   const handleAddEntry = async (entry: TimetableEntry) => {
     try {
-      const saved = await createTimetableEntryInSupabase(entry);
+      const saved = isSupabaseLive
+        ? await createTimetableEntryInSupabase(entry)
+        : entry;
       setTimetable((prev) => [...prev, saved]);
-      setPersistence({
-        status: 'connected',
-        lastSyncedAt: new Date().toISOString(),
-      });
-      showToast('success', `Added ${saved.className} ${saved.subject} to Supabase.`);
+      if (isSupabaseLive) {
+        setPersistence({
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
+      showToast(
+        'success',
+        isSupabaseLive
+          ? `Added ${saved.className} ${saved.subject} to Supabase.`
+          : `Added ${saved.className} ${saved.subject} (Demo Mode).`
+      );
     } catch (err) {
       showToast(
         'error',
@@ -241,13 +308,22 @@ export function App() {
 
   const handleUpdateEntry = async (entry: TimetableEntry) => {
     try {
-      const saved = await updateTimetableEntryInSupabase(entry);
+      const saved = isSupabaseLive
+        ? await updateTimetableEntryInSupabase(entry)
+        : entry;
       setTimetable((prev) => prev.map((e) => (e.id === saved.id ? saved : e)));
-      setPersistence({
-        status: 'connected',
-        lastSyncedAt: new Date().toISOString(),
-      });
-      showToast('success', `Updated ${saved.className} ${saved.subject} in Supabase.`);
+      if (isSupabaseLive) {
+        setPersistence({
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
+      showToast(
+        'success',
+        isSupabaseLive
+          ? `Updated ${saved.className} ${saved.subject} in Supabase.`
+          : `Updated ${saved.className} ${saved.subject} (Demo Mode).`
+      );
     } catch (err) {
       showToast(
         'error',
@@ -258,13 +334,20 @@ export function App() {
 
   const handleDeleteEntry = async (id: string) => {
     try {
-      await deleteTimetableEntryInSupabase(id);
+      if (isSupabaseLive) {
+        await deleteTimetableEntryInSupabase(id);
+        setPersistence({
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
       setTimetable((prev) => prev.filter((e) => e.id !== id));
-      setPersistence({
-        status: 'connected',
-        lastSyncedAt: new Date().toISOString(),
-      });
-      showToast('success', 'Lecture deleted from Supabase.');
+      showToast(
+        'success',
+        isSupabaseLive
+          ? 'Lecture deleted from Supabase.'
+          : 'Lecture deleted (Demo Mode).'
+      );
     } catch (err) {
       showToast(
         'error',
@@ -275,13 +358,22 @@ export function App() {
 
   const handleCreateResource = async (resource: ResourceItem) => {
     try {
-      const saved = await createResourceInSupabase(resource);
+      const saved = isSupabaseLive
+        ? await createResourceInSupabase(resource)
+        : resource;
       setResources((prev) => [...prev, saved]);
-      setPersistence({
-        status: 'connected',
-        lastSyncedAt: new Date().toISOString(),
-      });
-      showToast('success', `Saved ${saved.name} to Supabase.`);
+      if (isSupabaseLive) {
+        setPersistence({
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
+      showToast(
+        'success',
+        isSupabaseLive
+          ? `Saved ${saved.name} to Supabase.`
+          : `Saved ${saved.name} (Demo Mode).`
+      );
     } catch (err) {
       showToast(
         'error',
@@ -295,7 +387,9 @@ export function App() {
     previousName: string
   ) => {
     try {
-      const saved = await updateResourceInSupabase(resource, previousName);
+      const saved = isSupabaseLive
+        ? await updateResourceInSupabase(resource, previousName)
+        : resource;
       setResources((prev) => prev.map((r) => (r.id === saved.id ? saved : r)));
       if (previousName !== saved.name) {
         setTimetable((prev) =>
@@ -310,11 +404,18 @@ export function App() {
           })
         );
       }
-      setPersistence({
-        status: 'connected',
-        lastSyncedAt: new Date().toISOString(),
-      });
-      showToast('success', `Updated ${saved.name} in Supabase.`);
+      if (isSupabaseLive) {
+        setPersistence({
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
+      showToast(
+        'success',
+        isSupabaseLive
+          ? `Updated ${saved.name} in Supabase.`
+          : `Updated ${saved.name} (Demo Mode).`
+      );
     } catch (err) {
       showToast(
         'error',
@@ -325,13 +426,20 @@ export function App() {
 
   const handleDeleteResource = async (resource: ResourceItem) => {
     try {
-      await deleteResourceInSupabase(resource);
+      if (isSupabaseLive) {
+        await deleteResourceInSupabase(resource);
+        setPersistence({
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
       setResources((prev) => prev.filter((r) => r.id !== resource.id));
-      setPersistence({
-        status: 'connected',
-        lastSyncedAt: new Date().toISOString(),
-      });
-      showToast('success', `Deleted ${resource.name} from Supabase.`);
+      showToast(
+        'success',
+        isSupabaseLive
+          ? `Deleted ${resource.name} from Supabase.`
+          : `Deleted ${resource.name} (Demo Mode).`
+      );
     } catch (err) {
       showToast(
         'error',
@@ -342,13 +450,22 @@ export function App() {
 
   const handleCreateNotification = async (notif: StudentNotification) => {
     try {
-      const saved = await createNotificationInSupabase(notif);
+      const saved = isSupabaseLive
+        ? await createNotificationInSupabase(notif)
+        : notif;
       setNotifications((prev) => [saved, ...prev]);
-      setPersistence({
-        status: 'connected',
-        lastSyncedAt: new Date().toISOString(),
-      });
-      showToast('success', 'Notification saved to Supabase.');
+      if (isSupabaseLive) {
+        setPersistence({
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
+      showToast(
+        'success',
+        isSupabaseLive
+          ? 'Notification saved to Supabase.'
+          : 'Notification saved (Demo Mode).'
+      );
     } catch (err) {
       showToast(
         'error',
@@ -359,19 +476,27 @@ export function App() {
 
   const handleUpdateNotification = async (notif: StudentNotification) => {
     try {
-      const saved = await updateNotificationInSupabase(notif);
+      const saved = isSupabaseLive
+        ? await updateNotificationInSupabase(notif)
+        : notif;
       setNotifications((prev) =>
         prev.map((n) => (n.id === saved.id ? saved : n))
       );
-      setPersistence({
-        status: 'connected',
-        lastSyncedAt: new Date().toISOString(),
-      });
+      if (isSupabaseLive) {
+        setPersistence({
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
       showToast(
         'success',
         saved.status === 'sent'
-          ? 'Notification marked as Sent in Supabase.'
-          : 'Notification updated in Supabase.'
+          ? isSupabaseLive
+            ? 'Notification marked as Sent in Supabase.'
+            : 'Notification marked as Sent (Demo Mode).'
+          : isSupabaseLive
+            ? 'Notification updated in Supabase.'
+            : 'Notification updated (Demo Mode).'
       );
     } catch (err) {
       showToast(
@@ -383,13 +508,20 @@ export function App() {
 
   const handleDeleteNotification = async (id: string) => {
     try {
-      await deleteNotificationInSupabase(id);
+      if (isSupabaseLive) {
+        await deleteNotificationInSupabase(id);
+        setPersistence({
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
       setNotifications((prev) => prev.filter((n) => n.id !== id));
-      setPersistence({
-        status: 'connected',
-        lastSyncedAt: new Date().toISOString(),
-      });
-      showToast('success', 'Notification deleted from Supabase.');
+      showToast(
+        'success',
+        isSupabaseLive
+          ? 'Notification deleted from Supabase.'
+          : 'Notification deleted (Demo Mode).'
+      );
     } catch (err) {
       showToast(
         'error',
@@ -400,16 +532,23 @@ export function App() {
 
   const handleDeleteDisruption = async (id: string) => {
     try {
-      await deleteDisruptionInSupabase(id);
+      if (isSupabaseLive) {
+        await deleteDisruptionInSupabase(id);
+        setPersistence({
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
       setDisruptions((prev) => prev.filter((d) => d.id !== id));
       if (inspectedDisruptionId === id) {
         setInspectedDisruptionId(null);
       }
-      setPersistence({
-        status: 'connected',
-        lastSyncedAt: new Date().toISOString(),
-      });
-      showToast('success', 'Disruption record deleted from Supabase.');
+      showToast(
+        'success',
+        isSupabaseLive
+          ? 'Disruption record deleted from Supabase.'
+          : 'Disruption record deleted (Demo Mode).'
+      );
     } catch (err) {
       showToast(
         'error',
@@ -420,13 +559,20 @@ export function App() {
 
   const handleUpdateSettings = async (next: AppSettings) => {
     try {
-      await saveSettingsToSupabase(next);
+      if (isSupabaseLive) {
+        await saveSettingsToSupabase(next);
+        setPersistence({
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+        });
+      }
       setSettings(next);
-      setPersistence({
-        status: 'connected',
-        lastSyncedAt: new Date().toISOString(),
-      });
-      showToast('success', 'Settings saved to Supabase.');
+      showToast(
+        'success',
+        isSupabaseLive
+          ? 'Settings saved to Supabase.'
+          : 'Settings updated (Demo Mode).'
+      );
     } catch (err) {
       showToast(
         'error',
@@ -438,22 +584,32 @@ export function App() {
   const handleResetAll = async () => {
     setIsResetting(true);
     try {
-      const fresh = await resetWorkspaceInSupabase();
-      setTimetable(fresh.timetable);
-      setResources(fresh.resources);
-      setDisruptions(fresh.disruptions);
-      setNotifications(fresh.notifications);
-      setSettings(fresh.settings);
-      setPersistence(fresh.persistence);
-      setInspectedDisruptionId(null);
-      showToast(
-        'success',
-        'Supabase database reset to initial sample timetable.'
-      );
+      if (isSupabaseLive) {
+        const fresh = await resetWorkspaceInSupabase();
+        setTimetable(fresh.timetable);
+        setResources(fresh.resources);
+        setDisruptions(fresh.disruptions);
+        setNotifications(fresh.notifications);
+        setSettings(fresh.settings);
+        setPersistence(fresh.persistence);
+        setInspectedDisruptionId(null);
+        showToast(
+          'success',
+          'Supabase database reset to initial sample timetable.'
+        );
+      } else {
+        setTimetable(createInitialTimetable());
+        setResources(createInitialResources());
+        setDisruptions([]);
+        setNotifications([]);
+        setSettings({ ...INITIAL_SETTINGS });
+        setInspectedDisruptionId(null);
+        showToast('success', 'Sample timetable restored (Demo Mode).');
+      }
     } catch (err) {
       showToast(
         'error',
-        err instanceof Error ? err.message : 'Failed to reset Supabase data.'
+        err instanceof Error ? err.message : 'Failed to reset data.'
       );
     } finally {
       setIsResetting(false);
@@ -482,28 +638,6 @@ export function App() {
       );
     }
 
-    if (persistence.status !== 'connected') {
-      return (
-        <div className="mx-auto max-w-xl rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-xs">
-          <h2 className="font-display text-lg font-bold text-slate-900">
-            {persistence.errorTitle || 'Supabase Connection Error'}
-          </h2>
-          <p className="mt-2 text-sm text-slate-600">
-            {persistence.errorMessage ||
-              'Unable to load Supabase tables. Verify environment variables and schema.'}
-          </p>
-          <button
-            type="button"
-            onClick={() => void hydrateFromSupabase()}
-            className="mt-4 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Retry Supabase Connection
-          </button>
-        </div>
-      );
-    }
-
     return (
       <>
         {activeTab === 'dashboard' && (
@@ -514,6 +648,7 @@ export function App() {
             latestDisruption={activeDisruption}
             onAnalyzeRescue={handleAnalyzeRescue}
             onRunOneClickDemo={handleRunOneClickDemo}
+            onResetSchedule={handleResetAll}
             demoProgress={demoProgress}
             isProcessing={isProcessing}
             onNavigate={setActiveTab}
