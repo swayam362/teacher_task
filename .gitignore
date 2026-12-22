@@ -5,6 +5,9 @@ node_modules/
 dist/
 dist-ssr/
 
+# Vercel local project link
+.vercel/
+
 # Local environment secrets (never commit)
 .env
 .env.local
